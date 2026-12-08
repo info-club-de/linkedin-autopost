@@ -1,0 +1,4 @@
+This post was published by a script, on schedule.
+
+No browser, no third-party scheduler.
+Just a text file and a line in schedule.tsv.

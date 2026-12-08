@@ -1,0 +1,3 @@
+One text file per post.
+
+Write the post, put its time in the schedule, done.
