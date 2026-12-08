@@ -8,7 +8,7 @@
 //
 // The Mac has to be awake at the scheduled times. Log: ~/Library/Logs/<label>.log
 
-import { writeFileSync, mkdirSync, existsSync, unlinkSync } from "node:fs";
+import { writeFileSync, mkdirSync, existsSync, unlinkSync, renameSync, closeSync, openSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -24,8 +24,9 @@ main(async () => {
   const plist = join(homedir(), "Library", "LaunchAgents", `${label}.plist`);
   const domain = `gui/${userInfo().uid}`;
 
-  try { execFileSync("launchctl", ["bootout", `${domain}/${label}`], { stdio: "ignore" }); } catch { /* not loaded */ }
+  const bootout = () => { try { execFileSync("launchctl", ["bootout", `${domain}/${label}`], { stdio: "ignore" }); } catch { /* not loaded */ } };
   if (flags.uninstall) {
+    bootout();
     if (existsSync(plist)) unlinkSync(plist);
     console.log(`removed ${label}`);
     return;
@@ -49,9 +50,20 @@ main(async () => {
   if (flags.banned) env.LINKEDIN_BANNED_CHARS = flags.banned;
   const logFile = join(home, "Library", "Logs", `${label}.log`);
 
+  // Build and check the new plist first, so a broken one never replaces a working agent.
   mkdirSync(dirname(plist), { recursive: true });
-  writeFileSync(plist, plistXml({ label, run, env, every, logFile }));
-  execFileSync("plutil", ["-lint", plist], { stdio: "ignore" });
+  const tmp = `${plist}.new`;
+  writeFileSync(tmp, plistXml({ label, run, env, every, logFile }), { mode: 0o600 }); // the hook may hold a secret
+  try {
+    execFileSync("plutil", ["-lint", tmp], { stdio: "ignore" });
+  } catch {
+    unlinkSync(tmp);
+    throw new Error("the generated plist did not pass plutil -lint; nothing changed");
+  }
+  mkdirSync(dirname(logFile), { recursive: true });
+  if (!existsSync(logFile)) closeSync(openSync(logFile, "a", 0o600));
+  bootout();
+  renameSync(tmp, plist);
   execFileSync("launchctl", ["bootstrap", domain, plist]);
   const next = rows.find((r) => r.at > new Date());
   console.log(`installed ${label}: checks every ${every} s, ${rows.length} posts in the schedule${next ? `, next ${next.when} ${next.key}` : ""}`);

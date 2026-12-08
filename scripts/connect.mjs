@@ -59,13 +59,15 @@ function waitForCode(redirect, state, onListening) {
     const server = createServer((req, res) => {
       const url = new URL(req.url, redirect.origin);
       if (url.pathname !== redirect.pathname) { res.writeHead(404).end(); return; }
+      const headers = { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" };
+      // A request without this login's state is not LinkedIn's answer: refuse it and keep waiting.
+      if (url.searchParams.get("state") !== state) { res.writeHead(400, headers).end("Not this login."); return; }
       const finish = (status, text, err, code) => {
-        res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8" }).end(text);
+        res.writeHead(status, headers).end(text);
         clearTimeout(timer);
         server.close();
         err ? reject(err) : resolveCode(code);
       };
-      if (url.searchParams.get("state") !== state) return finish(400, "State mismatch, start again.", new Error("state mismatch: the answer did not come from this login"));
       if (url.searchParams.get("error")) {
         const why = url.searchParams.get("error_description") || url.searchParams.get("error");
         return finish(400, `LinkedIn said: ${why}`, new Error(`LinkedIn refused: ${why}`));

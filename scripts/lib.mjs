@@ -2,6 +2,7 @@
 // No dependencies beyond Node 20+.
 
 import { readFileSync, writeFileSync, renameSync, existsSync, chmodSync, realpathSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { dirname, resolve, join, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
@@ -37,9 +38,13 @@ export function readEnvFile(file = envFile()) {
 }
 
 // The file wins over the environment, so a token renewed on disk is used even when an old one was exported.
+const seenSecrets = new Set(); // every secret value this process has read, so old ones stay redacted too
+
 export function config() {
   const fromEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => KEY.test(k)));
-  return { ...fromEnv, ...readEnvFile() };
+  const cfg = { ...fromEnv, ...readEnvFile() };
+  for (const k of SECRET_KEYS) if (cfg[k]) seenSecrets.add(cfg[k]);
+  return cfg;
 }
 
 // Replaces or appends LINKEDIN_* keys and leaves every other line untouched. Atomic, mode 600.
@@ -60,15 +65,18 @@ export function writeEnv(updates, file = envFile()) {
     done.add(m[1]);
   }
   for (const [k, v] of Object.entries(updates)) if (!done.has(k)) out.push(`${k}=${v}`);
-  const tmp = `${target}.tmp-${process.pid}`;
-  writeFileSync(tmp, out.join("\n") + "\n", { mode: 0o600 });
+  const tmp = `${target}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+  writeFileSync(tmp, out.join("\n") + "\n", { mode: 0o600, flag: "wx" }); // wx: never through a planted file
+  for (const k of SECRET_KEYS) if (updates[k]) seenSecrets.add(String(updates[k]));
   renameSync(tmp, target);
   chmodSync(target, 0o600);
 }
 
-export function redact(text, cfg = config()) {
+export function redact(text, cfg = {}) {
   let s = String(text);
-  for (const k of SECRET_KEYS) if (cfg[k] && cfg[k].length > 8) s = s.split(cfg[k]).join("[redacted]");
+  const values = new Set(seenSecrets);
+  for (const k of SECRET_KEYS) if (cfg[k]) values.add(cfg[k]);
+  for (const v of values) if (v.length >= 6) s = s.split(v).join("[redacted]");
   return s;
 }
 
@@ -79,7 +87,7 @@ export class ApiError extends Error {
     super(message);
     this.status = status;
     this.retryable = retryable; // safe to send again: the request surely created nothing
-    this.unknownOutcome = unknownOutcome; // the request may have gone through; never resend blindly
+    this.unknownOutcome = unknownOutcome; // a write may have gone through; never resend blindly
   }
 }
 
@@ -105,9 +113,12 @@ export async function request(method, url, { token, json, form, headers = {}, ti
   try { data = text ? JSON.parse(text) : null; } catch { /* not JSON */ }
   if (!res.ok) {
     const detail = data?.error_description || data?.message || text || res.statusText;
+    // 429 and 503 mean "not processed". Any other 5xx on a write may still have created something.
+    const write = method !== "GET";
     throw new ApiError(`${method} ${path}: HTTP ${res.status}: ${String(detail).slice(0, 300)}`, {
       status: res.status,
-      retryable: [429, 502, 503, 504].includes(res.status),
+      retryable: [429, 503].includes(res.status) || (!write && res.status >= 500),
+      unknownOutcome: write && res.status >= 500 && res.status !== 503,
     });
   }
   return { res, data };

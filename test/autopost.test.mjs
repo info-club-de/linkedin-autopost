@@ -1,7 +1,7 @@
 // node --test test/   (no network: fetch is replaced by test/mock-fetch.mjs)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, statSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -12,8 +12,12 @@ const SCRIPTS = join(HERE, "..", "scripts");
 const MOCK = join(HERE, "mock-fetch.mjs");
 const lib = await import(join(SCRIPTS, "lib.mjs"));
 
-function sandbox({ tokenDays = 50, refresh = false, extra = "" } = {}) {
+function sandbox({ tokenDays = 50, refresh = false, extra = "", fresh = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "li-test-"));
+  if (!fresh) {
+    mkdirSync(join(dir, "state"));
+    writeFileSync(join(dir, "state", "state.json"), JSON.stringify({ since: new Date(Date.now() - 86400000).toISOString(), posts: {}, failures: {} }));
+  }
   const exp = new Date(Date.now() + tokenDays * 86400000).toISOString();
   writeFileSync(join(dir, ".env"), [
     "OTHER_KEY=keep-me",
@@ -124,20 +128,64 @@ test("run-due: one post per run, oldest first", () => {
   assert.equal(state(dir).posts["b.txt"].status, "posted");
 });
 
-test("run-due: past the window before the first run = skipped silently; later = missed with hook", () => {
-  const dir = sandbox();
-  const s = schedule(dir, [[ago(300), "old.txt"], [ago(1), "now.txt"]]);
-  run(dir, "run-due.mjs", ["--schedule", s, "--window", "120"]);
+test("run-due: a fresh state skips everything already due, quietly (a lost state never reposts)", () => {
+  const dir = sandbox({ fresh: true });
+  const s = schedule(dir, [[ago(300), "old.txt"], [ago(1), "now.txt"], [local(new Date(Date.now() + 86400000)), "later.txt"]]);
+  run(dir, "run-due.mjs", ["--schedule", s]);
   assert.equal(state(dir).posts["old.txt"].status, "skipped");
-  assert.doesNotMatch(read(join(dir, "hooks.log")), /missed/);
-  const st = state(dir);
-  st.since = new Date(Date.now() - 600 * 60000).toISOString(); // pretend the scheduler ran all along
-  writeFileSync(join(dir, "state", "state.json"), JSON.stringify(st));
-  writeFileSync(s, read(s) + `${ago(200)}\tlate.txt\n`);
-  writeFileSync(join(dir, "late.txt"), "late");
+  assert.equal(state(dir).posts["now.txt"].status, "skipped");
+  assert.equal(state(dir).posts["later.txt"], undefined);
+  assert.equal(posts(dir), 0);
+  assert.equal(read(join(dir, "hooks.log")), "");
+});
+
+test("run-due: past its window while the scheduler was running = missed with hook", () => {
+  const dir = sandbox();
+  const s = schedule(dir, [[ago(200), "late.txt"]]);
   run(dir, "run-due.mjs", ["--schedule", s, "--window", "120"]);
   assert.equal(state(dir).posts["late.txt"].status, "missed");
+  assert.equal(posts(dir), 0);
   assert.match(read(join(dir, "hooks.log")), /HOOK missed/);
+});
+
+test("run-due: a pending post left by a dead run becomes unknown and is never resent", () => {
+  const dir = sandbox();
+  const s = schedule(dir, [[ago(1), "a.txt"]]);
+  const st = state(dir);
+  st.posts["a.txt"] = { status: "pending", at: new Date().toISOString() };
+  writeFileSync(join(dir, "state", "state.json"), JSON.stringify(st));
+  run(dir, "run-due.mjs", ["--schedule", s]);
+  assert.equal(posts(dir), 0);
+  assert.equal(state(dir).posts["a.txt"].status, "unknown");
+  assert.match(read(join(dir, "hooks.log")), /may or may not be live/);
+});
+
+test("run-due: 502 may have created the post, so it is unknown and not retried", () => {
+  const dir = sandbox();
+  const s = schedule(dir, [[ago(1), "a.txt"]]);
+  run(dir, "run-due.mjs", ["--schedule", s], "502");
+  run(dir, "run-due.mjs", ["--schedule", s], "502");
+  assert.equal(posts(dir), 1);
+  assert.equal(state(dir).posts["a.txt"].status, "unknown");
+});
+
+test("run-due: a text identical to a posted one is refused", () => {
+  const dir = sandbox();
+  const s = schedule(dir, [[ago(10), "a.txt", "Same text"], [ago(5), "b.txt", "Same text"]]);
+  run(dir, "run-due.mjs", ["--schedule", s]);
+  run(dir, "run-due.mjs", ["--schedule", s]);
+  assert.equal(posts(dir), 1);
+  assert.equal(state(dir).posts["b.txt"].status, "rejected");
+  assert.match(state(dir).posts["b.txt"].error, /same text as a\.txt/);
+});
+
+test("run-due: a failed token refresh does not lose the post", () => {
+  const dir = sandbox({ tokenDays: 0.5, refresh: true });
+  const s = schedule(dir, [[ago(1), "a.txt"]]);
+  run(dir, "run-due.mjs", ["--schedule", s], "refresh-timeout");
+  assert.equal(posts(dir), 0);
+  assert.equal(state(dir).posts["a.txt"], undefined);
+  assert.equal(state(dir).failures["a.txt"].count, 1);
 });
 
 test("run-due: a timeout is never resent (unknown outcome)", () => {

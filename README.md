@@ -74,14 +74,17 @@ node scripts/install-macos.mjs --uninstall --label com.you.linkedin-autopost
 How the scheduler decides:
 
 - A post is due from its time until `--window` minutes later (default 120). After that it is marked *missed*
-  and reported, never posted late. Posts that were already past their window before the scheduler first ran
-  are skipped quietly.
-- At most one post per run, oldest first. Everything is recorded in `state/state.json` (next to the schedule,
-  or `--state DIR`) before anything else happens.
-- Network trouble and LinkedIn overload (429, 502 to 504) are retried. A request that may have reached
-  LinkedIn without an answer is **not** resent: it is marked *unknown* and reported, so you check the profile
-  instead of getting a double post.
-- LinkedIn refusing the post (for example a duplicate) is recorded as *rejected* and reported once.
+  and reported, never posted late.
+- The first run records when it started. Everything already due by then is skipped quietly, so a new or lost
+  state folder never reposts what went out before. Install the scheduler before the first post is due.
+- At most one post per run, oldest first. Every post is recorded in `state/state.json` (next to the schedule,
+  or `--state DIR`) as *pending* before the request goes out, and as *posted* with its link after.
+- Only failures that surely created nothing are retried: no connection, 429, 503, and login problems found
+  before sending. A request that may have reached LinkedIn without a clear answer (timeout, other 5xx, a run
+  that died mid-request) is marked *unknown* and reported, so you check the profile instead of getting a
+  double post.
+- LinkedIn refusing the post, a file failing the text checks, or a text identical to one already posted is
+  recorded as *rejected* and reported once.
 
 ## Hooks
 
@@ -126,7 +129,8 @@ For Codex or other agents, clone it into their skills folder (for example `~/.ag
 - The login callback listens on `127.0.0.1` only, checks a random `state` value and stops after one answer
   or 10 minutes.
 - Hooks run without the token or the client secret in their environment. A hook is a command you configure
-  yourself: treat `LINKEDIN_ON_EVENT` like any other line of your shell config.
+  yourself: treat `LINKEDIN_ON_EVENT` like any other line of your shell config. Keep secrets out of the hook
+  string itself (let the hook read them from a file); the launchd plist is written with mode 600 anyway.
 - `.env`, `state/` and logs are git-ignored. Anyone with your token can post as you: keep the file private
   and revoke the app's access under LinkedIn *Settings > Data privacy > Permitted services* if it leaks.
 
