@@ -247,12 +247,42 @@ test("run-due: token near expiry is renewed with the refresh token; other .env l
   assert.equal(state(dir).posts["a.txt"].status, "posted");
 });
 
-test("run-due: token near expiry without refresh warns once a day", () => {
-  const dir = sandbox({ tokenDays: 5 });
+test("run-due: token without refresh warns at 10 days, 3 days and 24 hours, once each", () => {
+  const dir = sandbox({ tokenDays: 50 });
+  const s = schedule(dir, [[local(new Date(Date.now() + 86400000)), "a.txt"]]);
+  const env = join(dir, ".env");
+  const expireIn = (days) => writeFileSync(env, read(env).replace(/LINKEDIN_TOKEN_EXPIRES_AT=.*/, `LINKEDIN_TOKEN_EXPIRES_AT=${new Date(Date.now() + days * 86400000).toISOString()}`));
+  const warnings = () => read(join(dir, "hooks.log")).split("\n").filter((l) => l.includes("HOOK token-expiring"));
+  const step = (days) => { expireIn(days); run(dir, "run-due.mjs", ["--schedule", s]); run(dir, "run-due.mjs", ["--schedule", s]); };
+
+  step(11);
+  assert.equal(warnings().length, 0);
+  step(9.999);
+  assert.equal(warnings().length, 1);
+  assert.match(warnings()[0], /in 10 days/);
+  step(5);
+  assert.equal(warnings().length, 1);
+  step(2.999);
+  assert.equal(warnings().length, 2);
+  assert.match(warnings()[1], /in 3 days/);
+  step(0.999);
+  assert.equal(warnings().length, 3);
+  assert.match(warnings()[2], /in 24 hours/);
+  step(0.2);
+  assert.equal(warnings().length, 3);
+  step(60); // reconnected: the next login gets its own three warnings
+  step(9.5);
+  assert.equal(warnings().length, 4);
+});
+
+test("run-due: a run that starts late sends one warning for the nearest step", () => {
+  const dir = sandbox({ tokenDays: 2 });
   const s = schedule(dir, [[local(new Date(Date.now() + 86400000)), "a.txt"]]);
   run(dir, "run-due.mjs", ["--schedule", s]);
   run(dir, "run-due.mjs", ["--schedule", s]);
-  assert.equal(read(join(dir, "hooks.log")).match(/HOOK token-expiring/g).length, 1);
+  const hooks = read(join(dir, "hooks.log")).match(/HOOK token-expiring.*/g);
+  assert.equal(hooks.length, 1);
+  assert.match(hooks[0], /in 2 days/);
 });
 
 test("hook never sees the token, logs never print it", () => {

@@ -17,6 +17,7 @@
 //   request (token problems). A request that may have reached LinkedIn (timeout, other 5xx) is marked "unknown".
 // - A text identical to one already posted is refused.
 // - LINKEDIN_ON_EVENT, if set, runs on: published, failed, missed, token-expiring, token-refreshed.
+// - token-expiring fires 10 days, 3 days and 24 hours before the login runs out, once each.
 
 import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, openSync, closeSync, unlinkSync, statSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
@@ -25,7 +26,8 @@ import { config, ensureToken, checkText, publishText, parseSchedule, runHook, da
 
 const MINUTE = 60_000;
 const RETRY_WAITS = [30_000, 90_000]; // in-run retries when nothing was created
-const WARN_DAYS = 10; // warn this many days before a login without refresh runs out
+const WARN_DAYS = 10; // renew a refreshable login this many days before it runs out
+const WARN_AT = [10, 3, 1]; // days before the login runs out: one token-expiring message at each
 const STALE_LOCK = 30 * MINUTE;
 
 main(async () => {
@@ -62,8 +64,9 @@ main(async () => {
 });
 
 function loadState(path, now) {
-  if (!existsSync(path)) return { since: now.toISOString(), posts: {}, failures: {}, tokenWarnedOn: null };
-  return { posts: {}, failures: {}, ...JSON.parse(readFileSync(path, "utf8")) };
+  if (!existsSync(path)) return { since: now.toISOString(), posts: {}, failures: {}, tokenWarnedBelow: null };
+  const { tokenWarnedOn, ...state } = JSON.parse(readFileSync(path, "utf8")); // tokenWarnedOn: old daily warning
+  return { posts: {}, failures: {}, tokenWarnedBelow: null, ...state };
 }
 
 function save(store) {
@@ -122,8 +125,6 @@ async function markPast(cfg, rows, store, now, windowMs) {
 
 async function tokenCare(cfg, store, now) {
   if (!cfg.LINKEDIN_ACCESS_TOKEN) return cfg;
-  const { state } = store;
-  const today = now.toISOString().slice(0, 10);
   const left = daysLeft(cfg.LINKEDIN_TOKEN_EXPIRES_AT, now.getTime());
   const canRefresh = cfg.LINKEDIN_REFRESH_TOKEN && daysLeft(cfg.LINKEDIN_REFRESH_EXPIRES_AT, now.getTime()) > 0;
   if (left < WARN_DAYS && canRefresh) {
@@ -138,16 +139,26 @@ async function tokenCare(cfg, store, now) {
       log(`token renewal failed: ${redact(e.message, cfg)}`);
     }
   }
-  const refreshLeft = daysLeft(cfg.LINKEDIN_REFRESH_EXPIRES_AT, now.getTime());
-  const warn = (left < WARN_DAYS && !canRefresh) || (canRefresh && refreshLeft < WARN_DAYS);
-  if (warn && state.tokenWarnedOn !== today) {
-    state.tokenWarnedOn = today;
-    save(store);
-    const days = Math.max(0, Math.floor(canRefresh ? refreshLeft : left));
-    log(`token runs out in ${days} days`);
-    await runHook(cfg, "token-expiring", { message: `the LinkedIn login runs out in ${days} days: run connect.mjs again` });
-  }
+  await warnBeforeExpiry(cfg, store, canRefresh ? daysLeft(cfg.LINKEDIN_REFRESH_EXPIRES_AT, now.getTime()) : left);
   return cfg;
+}
+
+// One message when the login passes each step in WARN_AT. A run that starts late sends one message for the
+// nearest step, not one per missed step. A new login (more than WARN_AT[0] days left) starts the steps over.
+async function warnBeforeExpiry(cfg, store, left) {
+  const { state } = store;
+  const passed = WARN_AT.filter((d) => left < d);
+  if (!passed.length) {
+    if (state.tokenWarnedBelow != null) { state.tokenWarnedBelow = null; save(store); }
+    return;
+  }
+  const step = Math.min(...passed);
+  if (state.tokenWarnedBelow != null && state.tokenWarnedBelow <= step) return;
+  state.tokenWarnedBelow = step;
+  save(store);
+  const when = left >= 1.5 ? `${Math.round(left)} days` : `${Math.max(1, Math.round(left * 24))} hours`;
+  log(`token runs out in ${when}`);
+  await runHook(cfg, "token-expiring", { message: `the LinkedIn login runs out in ${when}: run connect.mjs again` });
 }
 
 async function finish(cfg, r, store, status, message, event = "failed") {

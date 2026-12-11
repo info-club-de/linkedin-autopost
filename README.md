@@ -105,8 +105,8 @@ yourself a message.
 ## The login
 
 LinkedIn's token lasts 60 days. Some apps also get a refresh token; then the scheduler renews the login by
-itself. Without one, the `token-expiring` hook fires once a day from 10 days before the end: run
-`node scripts/connect.mjs` again (one click on Allow).
+itself. Without one, the `token-expiring` hook fires three times: 10 days, 3 days and 24 hours before the
+end. Run `node scripts/connect.mjs` again (one click on Allow); the next login gets its own three warnings.
 
 ## Text checks
 

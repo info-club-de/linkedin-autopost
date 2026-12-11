@@ -57,7 +57,7 @@ node <skill>/scripts/post.mjs post.txt             # prints the link
 - The machine must be awake and online at the times. A post more than `--window` minutes late (default 120)
   is reported as missed instead of going out late.
 - The login lasts 60 days. Without a refresh token they must run `connect.mjs` again before it ends; the
-  `token-expiring` hook warns 10 days ahead.
+  `token-expiring` hook warns 10 days, 3 days and 24 hours ahead.
 - To change a scheduled post, edit its file before its time. To drop one, remove its line from the schedule.
 
 ## Failure guide
