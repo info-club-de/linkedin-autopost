@@ -270,7 +270,9 @@ function dryRun(rows, state, now, windowMs) {
   }
   const upcoming = rows.filter((r) => r.at > now && !state.posts[r.key]).slice(0, 3);
   for (const r of upcoming) console.log(`next: ${r.when}  ${r.key}${existsSync(r.file) && imageFor(r.file) ? "  + image" : ""}`);
+  // posts already handled are left out: they are never checked or posted again
   const bad = rows.flatMap((r) => {
+    if (state.posts[r.key]) return [];
     if (!existsSync(r.file)) return [`${r.key}: file missing`];
     return problemsOf(r.file, cfg).errors.map((e) => `${r.key}: ${e}`);
   });
