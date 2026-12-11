@@ -16,13 +16,15 @@
 // - Only failures that surely created nothing are retried: no connection, 429, 503, and refusals before the
 //   request (token problems). A request that may have reached LinkedIn (timeout, other 5xx) is marked "unknown".
 // - A text identical to one already posted is refused.
+// - An image with the post's name (post.txt -> post.png or .jpg) is uploaded and shown under the text.
+//   LINKEDIN_REQUIRE_IMAGE=1 refuses a post that has none.
 // - LINKEDIN_ON_EVENT, if set, runs on: published, failed, missed, token-expiring, token-refreshed.
 // - token-expiring fires 10 days, 3 days and 24 hours before the login runs out, once each.
 
 import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, openSync, closeSync, unlinkSync, statSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
-import { config, ensureToken, checkText, publishText, parseSchedule, runHook, daysLeft, redact, log, args, main } from "./lib.mjs";
+import { config, ensureToken, checkText, publishText, imageFor, parseSchedule, runHook, daysLeft, redact, log, args, main } from "./lib.mjs";
 
 const MINUTE = 60_000;
 const RETRY_WAITS = [30_000, 90_000]; // in-run retries when nothing was created
@@ -171,11 +173,13 @@ async function finish(cfg, r, store, status, message, event = "failed") {
 
 async function postOne(cfg, r, store) {
   const { state } = store;
-  let text;
+  let text, image;
   try {
     const checked = checkText(readFileSync(r.file, "utf8"), cfg);
     if (checked.errors.length) throw new Error(checked.errors.join("; "));
     text = checked.text;
+    image = imageFor(r.file);
+    if (!image && requireImage(cfg)) throw new Error("no image next to the post (LINKEDIN_REQUIRE_IMAGE is on)");
   } catch (e) {
     return finish(cfg, r, store, "rejected", `not posted, the file failed the checks: ${e.message}`);
   }
@@ -194,7 +198,7 @@ async function postOne(cfg, r, store) {
     save(store); // if this throws, nothing was sent
     let result;
     try {
-      result = await publishText(cfg, text);
+      result = await publishText(cfg, text, "PUBLIC", image);
     } catch (e) {
       const msg = redact(e.message, cfg);
       if (e.unknownOutcome) {
@@ -219,8 +223,8 @@ async function postOne(cfg, r, store) {
       // "pending" stays on disk, so the next run reports it instead of posting again
       log(`posted ${r.key} (${result.url}) but could not record it: ${e.message}`);
     }
-    log(`posted ${r.key}: ${result.url}`);
-    return runHook(cfg, "published", { file: r.file, at: r.at, urn: result.urn, url: result.url });
+    log(`posted ${r.key}${image ? " with image" : ""}: ${result.url}`);
+    return runHook(cfg, "published", { file: r.file, at: r.at, urn: result.urn, url: result.url, image: image || "" });
   }
 }
 
@@ -237,6 +241,18 @@ async function noteFailure(cfg, r, store, msg) {
   if (first) await runHook(cfg, "failed", { file: r.file, at: r.at, message: `${msg} (retrying until the window ends)` });
 }
 
+function requireImage(cfg) {
+  return ["1", "true", "yes"].includes(String(cfg.LINKEDIN_REQUIRE_IMAGE || "").toLowerCase());
+}
+
+// the text checks plus the image rule, for the dry run
+function problemsOf(file, cfg) {
+  const { chars, errors } = checkText(readFileSync(file, "utf8"), cfg);
+  const image = imageFor(file);
+  if (!image && requireImage(cfg)) errors.push("no image next to the post (LINKEDIN_REQUIRE_IMAGE is on)");
+  return { chars, errors, image };
+}
+
 function dryRun(rows, state, now, windowMs) {
   const cfg = config();
   const since = Date.parse(state.since);
@@ -249,17 +265,18 @@ function dryRun(rows, state, now, windowMs) {
   const due = rows.find((r) => r.at <= now && r.at.getTime() > since && now - r.at <= windowMs && !state.posts[r.key]);
   if (due && !existsSync(due.file)) console.log(`would post now: ${due.key} (${due.when}), BLOCKED: file missing`);
   else if (due) {
-    const { chars, errors } = checkText(readFileSync(due.file, "utf8"), cfg);
-    console.log(`would post now: ${due.key} (${due.when}), ${chars} characters${errors.length ? `, BLOCKED: ${errors.join("; ")}` : ", checks passed"}`);
+    const { chars, errors, image } = problemsOf(due.file, cfg);
+    console.log(`would post now: ${due.key} (${due.when}), ${chars} characters, ${image ? "with image" : "no image"}${errors.length ? `, BLOCKED: ${errors.join("; ")}` : ", checks passed"}`);
   }
   const upcoming = rows.filter((r) => r.at > now && !state.posts[r.key]).slice(0, 3);
-  for (const r of upcoming) console.log(`next: ${r.when}  ${r.key}`);
+  for (const r of upcoming) console.log(`next: ${r.when}  ${r.key}${existsSync(r.file) && imageFor(r.file) ? "  + image" : ""}`);
   const bad = rows.flatMap((r) => {
     if (!existsSync(r.file)) return [`${r.key}: file missing`];
-    const { errors } = checkText(readFileSync(r.file, "utf8"), cfg);
-    return errors.map((e) => `${r.key}: ${e}`);
+    return problemsOf(r.file, cfg).errors.map((e) => `${r.key}: ${e}`);
   });
+  const withImage = rows.filter((r) => existsSync(r.file) && imageFor(r.file)).length;
   console.log(bad.length ? `PROBLEMS:\n  ${bad.join("\n  ")}` : `all ${rows.length} files pass the checks`);
+  console.log(`images: ${withImage} of ${rows.length} posts have one${requireImage(cfg) ? " (required)" : ""}`);
   const left = daysLeft(cfg.LINKEDIN_TOKEN_EXPIRES_AT, now.getTime());
   const tokenNote = Number.isFinite(left) ? `valid ${Math.floor(left)} more days` : "expiry unknown";
   console.log(`token: ${cfg.LINKEDIN_ACCESS_TOKEN ? tokenNote : "not connected yet"}`);

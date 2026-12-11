@@ -1,12 +1,12 @@
 ---
 name: linkedin-autopost
-description: Post or schedule text posts to the user's LinkedIn profile through LinkedIn's official API. Use when the user wants a LinkedIn post published now or at a set time, wants a batch of posts scheduled from text files, wants to check the LinkedIn login, or asks why a scheduled post did not go out.
+description: Post or schedule LinkedIn posts (text, optionally with one image) to the user's LinkedIn profile through LinkedIn's official API. Use when the user wants a LinkedIn post published now or at a set time, wants a batch of posts scheduled from text files, wants to check the LinkedIn login, or asks why a scheduled post did not go out.
 ---
 
 # LinkedIn autopost
 
-Publishes text posts to the user's personal LinkedIn profile with the "Share on LinkedIn" API. One text file
-per post; a schedule file lists when each goes out; `run-due.mjs` (run every couple of minutes by launchd or
+Publishes text posts, each optionally with one image, to the user's personal LinkedIn profile with the "Share on
+LinkedIn" API. One text file per post, plus an image with the same name (`001.txt`, `001.png`) if it has one; a schedule file lists when each goes out; `run-due.mjs` (run every couple of minutes by launchd or
 cron) posts what is due.
 
 `<skill>` is the folder of this file. Scripts run with `node <skill>/scripts/<script>.mjs`. Settings come from
@@ -45,7 +45,9 @@ node <skill>/scripts/post.mjs post.txt             # prints the link
 1. Schedule file, one line per post, tab-separated: `2027-01-04 08:00<TAB>posts/001.txt` (local time, or ISO
    with offset; paths relative to the schedule).
 2. Dry run: `node <skill>/scripts/run-due.mjs --schedule schedule.tsv --dry-run`. It must say
-   `all N files pass the checks`. Add `--now <ISO time>` to see what a given moment would do.
+   `all N files pass the checks` and shows how many posts have an image. Add `--now <ISO time>` to see what a
+   given moment would do. To make images mandatory, set `LINKEDIN_REQUIRE_IMAGE=1` (or install with
+   `--require-image`).
 3. Arm it (macOS): `node <skill>/scripts/install-macos.mjs --schedule /abs/schedule.tsv --label <label>`.
    Linux: cron line in README.md.
 4. Status: `state/state.json` next to the schedule records every post (`posted` with link, `missed`,

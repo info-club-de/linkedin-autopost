@@ -1,6 +1,6 @@
 # linkedin-autopost
 
-Post text posts to your LinkedIn profile on a schedule, from your own machine, through LinkedIn's official API.
+Post text posts, with or without an image, to your LinkedIn profile on a schedule, from your own machine, through LinkedIn's official API.
 Built as an agent skill (Claude Code, Codex and any agent that reads `SKILL.md`), but every script also works
 by hand.
 
@@ -86,6 +86,15 @@ How the scheduler decides:
 - LinkedIn refusing the post, a file failing the text checks, or a text identical to one already posted is
   recorded as *rejected* and reported once.
 
+## Images
+
+Put an image next to a post with the same name: `001-first-post.txt` and `001-first-post.png` (png, jpg or
+gif). It is uploaded first and shown under the text. 1080 x 1350 (4:5) fills the most room in the mobile feed.
+If the upload fails, nothing is posted and later runs try again until the window ends.
+
+`LINKEDIN_REQUIRE_IMAGE=1` in the settings file (or `--require-image` when installing) refuses every post that
+has no image, and the dry run lists them, so a batch never goes out half without pictures.
+
 ## Hooks
 
 Set `LINKEDIN_ON_EVENT` to a shell command (in the settings file, or with `--hook` when installing). It runs
@@ -98,6 +107,7 @@ after each event with these variables, and never receives the token or the clien
 | `LI_AT` | scheduled time (ISO) |
 | `LI_URL`, `LI_URN` | link and id of the published post |
 | `LI_MESSAGE` | what went wrong, in words |
+| `LI_IMAGE` | the image that went out with the post, if any |
 
 `examples/on-event.sh` prints one line per event. Use it to log posts in a spreadsheet or Notion, or to send
 yourself a message.
@@ -136,7 +146,7 @@ For Codex or other agents, clone it into their skills folder (for example `~/.ag
 
 ## Limits
 
-- Text posts only (no images, videos or documents).
+- Text, or text with one image. No videos, documents, carousels or several images.
 - Posts scheduled this way do not show in LinkedIn's own scheduled list; they exist once published.
 - The machine has to be awake and online at the scheduled times.
 

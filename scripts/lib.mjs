@@ -3,7 +3,7 @@
 
 import { readFileSync, writeFileSync, renameSync, existsSync, chmodSync, realpathSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { dirname, resolve, join, isAbsolute } from "node:path";
+import { dirname, resolve, join, isAbsolute, extname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 
@@ -93,10 +93,11 @@ export class ApiError extends Error {
 
 const NEVER_CONNECTED = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH", "ENETDOWN"]);
 
-export async function request(method, url, { token, json, form, headers = {}, timeoutMs = 60_000 } = {}) {
+export async function request(method, url, { token, json, form, raw, headers = {}, restli = true, timeoutMs = 60_000 } = {}) {
   const h = { ...headers };
-  if (token) { h.Authorization = `Bearer ${token}`; h["X-Restli-Protocol-Version"] = "2.0.0"; }
-  let body;
+  if (token) h.Authorization = `Bearer ${token}`;
+  if (token && restli) h["X-Restli-Protocol-Version"] = "2.0.0";
+  let body = raw; // bytes sent as they are (image upload)
   if (json !== undefined) { h["Content-Type"] = "application/json"; body = JSON.stringify(json); }
   if (form !== undefined) { h["Content-Type"] = "application/x-www-form-urlencoded"; body = new URLSearchParams(form).toString(); }
   const path = new URL(url).pathname;
@@ -198,30 +199,77 @@ export function checkText(raw, cfg = {}) {
   return { text, chars, errors };
 }
 
-export function postBody(authorUrn, text, visibility = "PUBLIC") {
+// imageAsset: the urn:li:digitalmediaAsset from uploadImage(), or null for a text post
+export function postBody(authorUrn, text, visibility = "PUBLIC", imageAsset = null) {
   if (!["PUBLIC", "CONNECTIONS"].includes(visibility)) throw new Error(`visibility must be PUBLIC or CONNECTIONS, not ${visibility}`);
+  const content = { shareCommentary: { text }, shareMediaCategory: imageAsset ? "IMAGE" : "NONE" };
+  if (imageAsset) content.media = [{ status: "READY", media: imageAsset }];
   return {
     author: authorUrn,
     lifecycleState: "PUBLISHED",
-    specificContent: {
-      "com.linkedin.ugc.ShareContent": {
-        shareCommentary: { text },
-        shareMediaCategory: "NONE",
-      },
-    },
+    specificContent: { "com.linkedin.ugc.ShareContent": content },
     visibility: { "com.linkedin.ugc.MemberNetworkVisibility": visibility },
   };
+}
+
+// ---------- images ----------
+
+export const IMAGE_TYPES = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif" };
+
+// The image that belongs to a post: same name, image extension (post.txt -> post.png). null if there is none.
+export function imageFor(postFile) {
+  const base = postFile.replace(/\.[^./]+$/, "");
+  for (const ext of Object.keys(IMAGE_TYPES)) if (existsSync(base + ext)) return base + ext;
+  return null;
+}
+
+// Registers an upload, sends the bytes and returns the asset URN for postBody(). Nothing is published here,
+// so every failure is safe to retry: it is never an "unknown outcome" for the post.
+export async function uploadImage(cfg, file) {
+  requireKeys(cfg, ["LINKEDIN_ACCESS_TOKEN", "LINKEDIN_PERSON_URN"]);
+  const type = IMAGE_TYPES[extname(file).toLowerCase()];
+  if (!type) throw new Error(`${file}: not a png, jpg or gif`);
+  const bytes = readFileSync(file);
+  if (!bytes.length) throw new Error(`${file} is empty`);
+  try {
+    const { data } = await request("POST", `${API}/v2/assets?action=registerUpload`, {
+      token: cfg.LINKEDIN_ACCESS_TOKEN,
+      json: {
+        registerUploadRequest: {
+          recipes: ["urn:li:digitalmediaRecipe:feedshare-image"],
+          owner: cfg.LINKEDIN_PERSON_URN,
+          serviceRelationships: [{ relationshipType: "OWNER", identifier: "urn:li:userGeneratedContent" }],
+        },
+      },
+    });
+    const upload = data?.value?.uploadMechanism?.["com.linkedin.digitalmedia.uploading.MediaUploadHttpRequest"];
+    const asset = data?.value?.asset;
+    if (!upload?.uploadUrl || !asset) throw new ApiError("registerUpload returned no upload URL or asset");
+    await request(cfg.LINKEDIN_UPLOAD_METHOD || "PUT", upload.uploadUrl, {
+      token: cfg.LINKEDIN_ACCESS_TOKEN,
+      restli: false,
+      raw: bytes,
+      headers: { ...(upload.headers || {}), "Content-Type": type },
+      timeoutMs: 120_000,
+    });
+    return asset;
+  } catch (e) {
+    // status 0 (except 401): never "rejected" for good, never "unknown"; later runs try again until the window ends
+    throw new ApiError(`image upload failed, nothing was posted: ${e.message}`, { status: e.status === 401 ? 401 : 0 });
+  }
 }
 
 export function postUrl(urn) {
   return `https://www.linkedin.com/feed/update/${urn}/`;
 }
 
-export async function publishText(cfg, text, visibility = "PUBLIC") {
+// imageFile: optional path to a png, jpg or gif; it is uploaded first and shown under the text
+export async function publishText(cfg, text, visibility = "PUBLIC", imageFile = null) {
   requireKeys(cfg, ["LINKEDIN_ACCESS_TOKEN", "LINKEDIN_PERSON_URN"]);
+  const asset = imageFile ? await uploadImage(cfg, imageFile) : null;
   const { res, data } = await request("POST", `${API}/v2/ugcPosts`, {
     token: cfg.LINKEDIN_ACCESS_TOKEN,
-    json: postBody(cfg.LINKEDIN_PERSON_URN, text, visibility),
+    json: postBody(cfg.LINKEDIN_PERSON_URN, text, visibility, asset),
   });
   const urn = res.headers.get("x-restli-id") || data?.id;
   if (!urn) throw new ApiError("LinkedIn accepted the post but returned no id; check the profile", { unknownOutcome: true });
@@ -279,6 +327,7 @@ export function runHook(cfg, event, info = {}) {
     LI_URN: info.urn || "",
     LI_URL: info.url || "",
     LI_MESSAGE: info.message || "",
+    LI_IMAGE: info.image || "",
   });
   return new Promise((done) => {
     const child = spawn("/bin/sh", ["-c", cmd], { env, stdio: "inherit" });

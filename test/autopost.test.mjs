@@ -101,6 +101,69 @@ test("postBody is a public text share", () => {
   assert.throws(() => lib.postBody("urn:li:person:1", "Hi", "ME"), /visibility/);
 });
 
+test("postBody with an image asset is an IMAGE share", () => {
+  const c = lib.postBody("urn:li:person:1", "Hi", "PUBLIC", "urn:li:digitalmediaAsset:X").specificContent["com.linkedin.ugc.ShareContent"];
+  assert.equal(c.shareMediaCategory, "IMAGE");
+  assert.deepEqual(c.media, [{ status: "READY", media: "urn:li:digitalmediaAsset:X" }]);
+});
+
+test("imageFor finds the image with the post's name", () => {
+  const dir = mkdtempSync(join(tmpdir(), "li-test-"));
+  writeFileSync(join(dir, "a.txt"), "x");
+  writeFileSync(join(dir, "b.txt"), "x");
+  writeFileSync(join(dir, "b.jpg"), "x");
+  assert.equal(lib.imageFor(join(dir, "a.txt")), null);
+  assert.equal(lib.imageFor(join(dir, "b.txt")), join(dir, "b.jpg"));
+});
+
+const calls = (dir) => read(join(dir, "requests.log")).split("\n").filter(Boolean).map((l) => JSON.parse(l))
+  .filter((c) => !c.path.includes("userinfo") && !c.path.includes("accessToken"));
+
+test("run-due uploads the post's image first, then posts text and image together", () => {
+  const dir = sandbox();
+  const s = schedule(dir, [[ago(2), "a.txt"]]);
+  writeFileSync(join(dir, "a.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]));
+  const r = run(dir, "run-due.mjs", ["--schedule", s]);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /posted a\.txt with image/);
+  const c = calls(dir);
+  assert.deepEqual(c.map((x) => `${x.method} ${x.path}`), ["POST /v2/assets", "PUT /mediaUpload/TEST/feedshare-uploadedImage/0", "POST /v2/ugcPosts"]);
+  assert.equal(c[1].body, "<7 bytes>");
+  assert.equal(c[1].headers["Content-Type"], "image/png");
+  assert.match(c[1].headers.Authorization, /^Bearer /);
+  assert.equal(JSON.parse(c[0].body).registerUploadRequest.owner, "urn:li:person:abc123");
+  const share = JSON.parse(c[2].body).specificContent["com.linkedin.ugc.ShareContent"];
+  assert.equal(share.shareMediaCategory, "IMAGE");
+  assert.equal(share.media[0].media, "urn:li:digitalmediaAsset:TEST");
+  assert.equal(state(dir).posts["a.txt"].status, "posted");
+});
+
+test("run-due: a failed image upload posts nothing, is never 'unknown' and is tried again", () => {
+  const dir = sandbox();
+  const s = schedule(dir, [[ago(2), "a.txt"]]);
+  writeFileSync(join(dir, "a.png"), "png");
+  run(dir, "run-due.mjs", ["--schedule", s], "upload-500");
+  assert.equal(posts(dir), 0);
+  assert.equal(state(dir).posts["a.txt"], undefined);
+  assert.equal(state(dir).failures["a.txt"].count, 1);
+  assert.match(read(join(dir, "hooks.log")), /HOOK failed .*image upload failed, nothing was posted/);
+  run(dir, "run-due.mjs", ["--schedule", s], "ok");
+  assert.equal(state(dir).posts["a.txt"].status, "posted");
+  assert.equal(posts(dir), 1);
+});
+
+test("run-due: LINKEDIN_REQUIRE_IMAGE refuses a post without an image, without calling LinkedIn", () => {
+  const dir = sandbox({ extra: "LINKEDIN_REQUIRE_IMAGE=1" });
+  const s = schedule(dir, [[ago(1), "a.txt"], [local(new Date(Date.now() + 86400000)), "b.txt"]]);
+  writeFileSync(join(dir, "b.png"), "png");
+  const dry = run(dir, "run-due.mjs", ["--schedule", s, "--dry-run"]);
+  assert.match(dry.out, /BLOCKED: no image next to the post/);
+  assert.match(dry.out, /images: 1 of 2 posts have one \(required\)/);
+  run(dir, "run-due.mjs", ["--schedule", s]);
+  assert.equal(calls(dir).length, 0);
+  assert.equal(state(dir).posts["a.txt"].status, "rejected");
+});
+
 test("run-due posts a due post once, records it and calls the hook", () => {
   const dir = sandbox();
   const s = schedule(dir, [[ago(3), "a.txt"], [local(new Date(Date.now() + 86400000)), "b.txt"]]);

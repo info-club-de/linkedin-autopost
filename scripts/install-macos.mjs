@@ -3,7 +3,7 @@
 //
 //   node scripts/install-macos.mjs --schedule /abs/posts/schedule.tsv \
 //        [--state /abs/state] [--label com.example.linkedin-autopost] [--every 120] [--window 120] \
-//        [--env-file /abs/.env] [--hook "/abs/on-event.sh"] [--banned "<characters>"]
+//        [--env-file /abs/.env] [--hook "/abs/on-event.sh"] [--banned "<characters>"] [--require-image]
 //   node scripts/install-macos.mjs --uninstall [--label com.example.linkedin-autopost]
 //
 // The Mac has to be awake at the scheduled times. Log: ~/Library/Logs/<label>.log
@@ -18,7 +18,7 @@ const DEFAULT_LABEL = "com.example.linkedin-autopost";
 
 main(async () => {
   if (process.platform !== "darwin") throw new Error("launchd is macOS only; on Linux run run-due.mjs from cron or a systemd timer");
-  const { flags } = args(["uninstall"]);
+  const { flags } = args(["uninstall", "require-image"]);
   const label = flags.label || DEFAULT_LABEL;
   if (!/^[A-Za-z0-9.-]+$/.test(label)) throw new Error("--label may only contain letters, digits, dots and dashes");
   const plist = join(homedir(), "Library", "LaunchAgents", `${label}.plist`);
@@ -48,6 +48,7 @@ main(async () => {
   if (flags["env-file"]) env.LINKEDIN_ENV_FILE = resolve(flags["env-file"]);
   if (flags.hook) env.LINKEDIN_ON_EVENT = flags.hook;
   if (flags.banned) env.LINKEDIN_BANNED_CHARS = flags.banned;
+  if (flags["require-image"]) env.LINKEDIN_REQUIRE_IMAGE = "1";
   const logFile = join(home, "Library", "Logs", `${label}.log`);
 
   // Build and check the new plist first, so a broken one never replaces a working agent.
